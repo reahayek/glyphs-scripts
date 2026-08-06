@@ -1,133 +1,109 @@
 #MenuTitle: Stem Thickness Analyzer
 # -*- coding: utf-8 -*-
 __doc__ = """
-Measures vertical and horizontal stem thicknesses from actual node positions.
+Measures stem thicknesses from tangent (smooth) on-curve nodes whose
+handles are co-linear with the stroke direction.
 
-Vertical stems:   nodes sharing the same Y coordinate → horizontal distance
-                  between them = vertical stem width.
-Horizontal stems: nodes sharing the same X coordinate → vertical distance
-                  between them = horizontal stem height.
+Vertical stem thickness:
+  Find smooth on-curve nodes where both neighboring handles share the
+  same X value (handles point straight up/down → vertical tangent).
+  For each such node, measure the X distance to its nearest other
+  vertical-tangent node. That distance = the vertical stem width.
 
-Groups results by thickness value. A glyph with two distinct vertical stem
-thicknesses appears in both groups.
+Horizontal stem thickness:
+  Same, but handles share the same Y value (horizontal tangent) and
+  the measured distance is the Y gap to the nearest neighbor.
+
+Groups results by thickness value.
 """
 
 import vanilla
 from GlyphsApp import *
 
-MIN_STEM   = 5    # ignore thinner than this (noise)
-MAX_STEM   = 600  # ignore wider than this (likely a counter or advance width)
-Y_SNAP     = 1    # units: nodes within this Y-distance are considered same level
-X_SNAP     = 1    # units: nodes within this X-distance are considered same column
+MIN_STEM    = 5    # ignore thinner than this (noise)
+MAX_STEM    = 600  # ignore wider than this
+HANDLE_SNAP = 1    # handles must agree within this many units to count
 
 
-# ── Node collection ───────────────────────────────────────────────────────────
+# ── Node detection ────────────────────────────────────────────────────────────
 
-def _oncurvePoints(layer):
-	"""
-	Return list of (x, y) for every on-curve node in the layer.
-	Decomposes components so their nodes are included.
-	"""
-	src = layer
+def _decomposed(layer):
 	if layer.components:
 		try:
-			src = layer.copyDecomposedLayer()
+			return layer.copyDecomposedLayer()
 		except Exception:
 			pass
+	return layer
+
+
+def _tangentNodes(layer, axis):
+	"""
+	Return list of (x, y) for every smooth on-curve node whose two
+	neighboring handles share the same value on `axis` (0=X, 1=Y).
+	"""
+	src = _decomposed(layer)
 	pts = []
 	for path in src.paths:
-		for node in path.nodes:
-			if node.type != OFFCURVE:
+		nodes = path.nodes
+		n = len(nodes)
+		for i, node in enumerate(nodes):
+			if node.type == OFFCURVE or not node.smooth:
+				continue
+			prev_n = nodes[(i - 1) % n]
+			next_n = nodes[(i + 1) % n]
+			# Both neighbors must be handles (off-curve)
+			if prev_n.type != OFFCURVE or next_n.type != OFFCURVE:
+				continue
+			pv = (prev_n.x, prev_n.y)[axis]
+			nv = (next_n.x, next_n.y)[axis]
+			if abs(pv - nv) <= HANDLE_SNAP:
 				pts.append((node.x, node.y))
 	return pts
 
 
-# ── Stem measurement ──────────────────────────────────────────────────────────
+# ── Distance measurement ──────────────────────────────────────────────────────
 
-def _groupByCoord(values, snap):
+def _nearestNeighborDistances(pts, coord_idx):
 	"""
-	Cluster a list of floats into groups where consecutive values
-	are within `snap` units of each other.
-	Returns list of lists (each inner list is one cluster).
+	For each point, find its nearest other point (Euclidean distance)
+	and record the absolute difference along coord_idx (0=X, 1=Y).
+	Returns a set of integer stem thicknesses.
 	"""
-	if not values:
-		return []
-	sv = sorted(values)
-	groups = [[sv[0]]]
-	for v in sv[1:]:
-		if v - groups[-1][-1] <= snap:
-			groups[-1].append(v)
-		else:
-			groups.append([v])
-	return groups
+	stems = set()
+	for i, a in enumerate(pts):
+		min_dist = float('inf')
+		nearest  = None
+		for j, b in enumerate(pts):
+			if j == i:
+				continue
+			dist = ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
+			if dist < min_dist:
+				min_dist = dist
+				nearest  = b
+		if nearest is not None:
+			d = int(round(abs(nearest[coord_idx] - a[coord_idx])))
+			if MIN_STEM <= d <= MAX_STEM:
+				stems.add(d)
+	return stems
 
 
 def verticalStemThicknesses(layer):
-	"""
-	Nodes at the same Y level sit on opposite sides of a vertical stroke.
-	Returns a set of integer horizontal distances (= vertical stem widths).
-	"""
-	pts = _oncurvePoints(layer)
-	if not pts:
-		return set()
-
-	# Group by Y coordinate
-	byY = {}
-	for x, y in pts:
-		key = int(round(y / Y_SNAP)) * Y_SNAP
-		byY.setdefault(key, []).append(x)
-
-	stems = set()
-	for xs in byY.values():
-		if len(xs) < 2:
-			continue
-		xs_sorted = sorted(xs)
-		# Pair up consecutive values: (xs[0],xs[1]), (xs[2],xs[3]), …
-		# This follows the winding-rule alternation of filled / unfilled regions.
-		for i in range(0, len(xs_sorted) - 1, 2):
-			d = int(round(xs_sorted[i + 1] - xs_sorted[i]))
-			if MIN_STEM <= d <= MAX_STEM:
-				stems.add(d)
-	return stems
+	"""Vertical tangent nodes → X distance to nearest neighbor."""
+	pts = _tangentNodes(layer, axis=0)   # axis=0: handles share X
+	return _nearestNeighborDistances(pts, coord_idx=0)   # measure X gap
 
 
 def horizontalStemThicknesses(layer):
-	"""
-	Nodes at the same X coordinate sit on opposite sides of a horizontal stroke.
-	Returns a set of integer vertical distances (= horizontal stem heights).
-	"""
-	pts = _oncurvePoints(layer)
-	if not pts:
-		return set()
-
-	byX = {}
-	for x, y in pts:
-		key = int(round(x / X_SNAP)) * X_SNAP
-		byX.setdefault(key, []).append(y)
-
-	stems = set()
-	for ys in byX.values():
-		if len(ys) < 2:
-			continue
-		ys_sorted = sorted(ys)
-		for i in range(0, len(ys_sorted) - 1, 2):
-			d = int(round(ys_sorted[i + 1] - ys_sorted[i]))
-			if MIN_STEM <= d <= MAX_STEM:
-				stems.add(d)
-	return stems
+	"""Horizontal tangent nodes → Y distance to nearest neighbor."""
+	pts = _tangentNodes(layer, axis=1)   # axis=1: handles share Y
+	return _nearestNeighborDistances(pts, coord_idx=1)   # measure Y gap
 
 
 # ── Analysis ──────────────────────────────────────────────────────────────────
 
 def analyze(font, glyphs):
-	"""
-	Returns:
-	  vData  {thickness: [glyphName, …]}  — vertical stems
-	  hData  {thickness: [glyphName, …]}  — horizontal stems
-	"""
 	masterID = font.selectedFontMaster.id
 	vData, hData = {}, {}
-
 	for glyph in glyphs:
 		layer = glyph.layers[masterID]
 		if not layer or (not layer.paths and not layer.components):
@@ -136,20 +112,10 @@ def analyze(font, glyphs):
 			vData.setdefault(t, []).append(glyph.name)
 		for t in horizontalStemThicknesses(layer):
 			hData.setdefault(t, []).append(glyph.name)
-
 	return vData, hData
 
 
 def formatResults(data):
-	"""
-	One line per (glyph, thickness) entry, sorted by thickness.
-	A glyph with two distinct stem sizes appears on two separate lines.
-
-	  ainDotless-ar: 35
-	  behDotless-ar: 35
-	  behDotless-ar: 45
-	  meem-ar: 45
-	"""
 	if not data:
 		return "(none)"
 	lines = []
@@ -172,7 +138,6 @@ class StemAnalyzer:
 		)
 		w = self.w
 
-		# ── top controls ─────────────────────────────────────────────────
 		w.btnSelected = vanilla.Button(
 			(15, 12, 150, 22), "Analyze Selected",
 			callback=self.onAnalyzeSelected,
@@ -185,19 +150,17 @@ class StemAnalyzer:
 			(310, 15, -15, 17), "", sizeStyle="small",
 		)
 
-		# ── column headers ───────────────────────────────────────────────
 		w.vHeader = vanilla.TextBox(
 			(15, 44, 300, 17),
-			"Vertical stems  (nodes at same Y → X distance)",
+			"Vertical stems  (handles same X → X distance)",
 			sizeStyle="small",
 		)
 		w.hHeader = vanilla.TextBox(
 			(335, 44, -15, 17),
-			"Horizontal stems  (nodes at same X → Y distance)",
+			"Horizontal stems  (handles same Y → Y distance)",
 			sizeStyle="small",
 		)
 
-		# ── result panels ─────────────────────────────────────────────────
 		w.vResults = vanilla.TextEditor(
 			(15, 65, 305, -145),
 			"(run analysis first)",
@@ -209,10 +172,8 @@ class StemAnalyzer:
 			readOnly=True,
 		)
 
-		# ── divider ───────────────────────────────────────────────────────
 		w.divider = vanilla.HorizontalLine((15, -140, -15, 1))
 
-		# ── fetch by vertical value ───────────────────────────────────────
 		w.vFetchLabel = vanilla.TextBox(
 			(15, -128, 178, 17),
 			"Open glyphs — vertical stem =",
@@ -226,7 +187,6 @@ class StemAnalyzer:
 			callback=self.onOpenVertical,
 		)
 
-		# ── fetch by horizontal value ─────────────────────────────────────
 		w.hFetchLabel = vanilla.TextBox(
 			(15, -98, 178, 17),
 			"Open glyphs — horizontal stem =",
@@ -240,15 +200,12 @@ class StemAnalyzer:
 			callback=self.onOpenHorizontal,
 		)
 
-		# ── status ────────────────────────────────────────────────────────
 		w.status = vanilla.TextBox(
 			(15, -65, -15, 50), "", sizeStyle="small",
 		)
 
 		w.open()
 		w.makeKey()
-
-	# ── helpers ──────────────────────────────────────────────────────────────
 
 	def _font(self):
 		font = Glyphs.font
@@ -281,16 +238,12 @@ class StemAnalyzer:
 			return
 		names = list(dict.fromkeys(data.get(val, [])))
 		if not names:
-			self.w.status.set(
-				"No glyphs found with %s stem = %d." % (label, val)
-			)
+			self.w.status.set("No glyphs with %s stem = %d." % (label, val))
 			return
 		font.newTab(" ".join("/" + n for n in names))
 		self.w.status.set(
 			"Opened %d glyph(s) with %s stem = %d." % (len(names), label, val)
 		)
-
-	# ── callbacks ─────────────────────────────────────────────────────────────
 
 	def onAnalyzeSelected(self, sender):
 		font = self._font()
