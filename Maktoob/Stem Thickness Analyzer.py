@@ -1,28 +1,36 @@
 #MenuTitle: Stem Thickness Analyzer
 # -*- coding: utf-8 -*-
 __doc__ = """
-Measures stem thicknesses from tangent (smooth) on-curve nodes whose
-handles are co-linear with the stroke direction.
+Measures stem thicknesses from on-curve node geometry.
 
 Vertical stem thickness:
-  Find smooth on-curve nodes where both neighboring handles share the
-  same X value (handles point straight up/down → vertical tangent).
-  For each such node, measure the X distance to its nearest other
-  vertical-tangent node. That distance = the vertical stem width.
+  - Smooth on-curve nodes whose two handles share the same X value
+    (curved vertical edge / extremum point)
+  - Consecutive on-curve nodes with no handle between them sharing X
+    (straight vertical edge)
+  For each detected edge position, the X distance to the nearest other
+  detected edge position = the vertical stem width.
 
 Horizontal stem thickness:
-  Same, but handles share the same Y value (horizontal tangent) and
-  the measured distance is the Y gap to the nearest neighbor.
+  Same logic with Y values.
 
-Groups results by thickness value.
+Only glyphs with their own outline paths are analyzed; component-only
+glyphs are skipped.
 """
 
 import vanilla
 from GlyphsApp import *
 
-MIN_STEM    = 5    # ignore thinner than this (noise)
-MAX_STEM    = 600  # ignore wider than this
-HANDLE_SNAP = 1    # handles must agree within this many units to count
+MIN_STEM    = 5
+MAX_STEM    = 600
+HANDLE_SNAP = 1    # handles must agree within this many units
+
+# Layout constants
+_MARGIN    = 15
+_GAP       = 10
+_HEADER_Y  = 44
+_RESULTS_Y = 65
+_BOTTOM_H  = 85   # space reserved below results: divider + fetch row + status
 
 
 # ── Node detection ────────────────────────────────────────────────────────────
@@ -38,8 +46,9 @@ def _decomposed(layer):
 
 def _tangentNodes(layer, axis):
 	"""
-	Return list of (x, y) for every smooth on-curve node whose two
-	neighboring handles share the same value on `axis` (0=X, 1=Y).
+	Smooth on-curve nodes whose two neighboring handles share the same
+	value on `axis` (0=X → vertical tangent, 1=Y → horizontal tangent).
+	Returns list of (x, y).
 	"""
 	src = _decomposed(layer)
 	pts = []
@@ -51,7 +60,6 @@ def _tangentNodes(layer, axis):
 				continue
 			prev_n = nodes[(i - 1) % n]
 			next_n = nodes[(i + 1) % n]
-			# Both neighbors must be handles (off-curve)
 			if prev_n.type != OFFCURVE or next_n.type != OFFCURVE:
 				continue
 			pv = (prev_n.x, prev_n.y)[axis]
@@ -63,10 +71,9 @@ def _tangentNodes(layer, axis):
 
 def _straightSegmentNodes(layer, axis):
 	"""
-	Return list of (x, y) midpoints for every pair of consecutive on-curve
-	nodes (no handle between them) that share the same value on `axis`
-	(0=X → vertical straight edge, 1=Y → horizontal straight edge).
-	The midpoint represents the segment's position for nearest-neighbor lookup.
+	Consecutive on-curve nodes with no handle between them that share
+	the same value on `axis` (straight vertical or horizontal edge).
+	Returns the segment midpoint as (x, y).
 	"""
 	src = _decomposed(layer)
 	pts = []
@@ -79,13 +86,10 @@ def _straightSegmentNodes(layer, axis):
 			next_n = nodes[(i + 1) % n]
 			if next_n.type == OFFCURVE:
 				continue
-			# Both are on-curve → straight segment; check shared axis value
 			av = (node.x, node.y)[axis]
 			bv = (next_n.x, next_n.y)[axis]
 			if abs(av - bv) <= HANDLE_SNAP:
-				mid_x = (node.x + next_n.x) / 2.0
-				mid_y = (node.y + next_n.y) / 2.0
-				pts.append((mid_x, mid_y))
+				pts.append(((node.x + next_n.x) / 2.0, (node.y + next_n.y) / 2.0))
 	return pts
 
 
@@ -93,9 +97,9 @@ def _straightSegmentNodes(layer, axis):
 
 def _nearestNeighborDistances(pts, coord_idx):
 	"""
-	For each point, find its nearest other point (Euclidean distance)
-	and record the absolute difference along coord_idx (0=X, 1=Y).
-	Returns a set of integer stem thicknesses.
+	For each point, find its nearest other point (Euclidean) and record the
+	absolute difference along coord_idx (0=X, 1=Y).
+	Returns a set of integer stem thicknesses within [MIN_STEM, MAX_STEM].
 	"""
 	stems = set()
 	for i, a in enumerate(pts):
@@ -116,23 +120,11 @@ def _nearestNeighborDistances(pts, coord_idx):
 
 
 def verticalStemThicknesses(layer):
-	"""
-	Collect vertical edge positions from:
-	  - smooth on-curve nodes whose handles share the same X (curved edge)
-	  - consecutive on-curve nodes with no handle between them sharing X (straight edge)
-	Then measure X distance from each to its nearest neighbor.
-	"""
 	pts = _tangentNodes(layer, axis=0) + _straightSegmentNodes(layer, axis=0)
 	return _nearestNeighborDistances(pts, coord_idx=0)
 
 
 def horizontalStemThicknesses(layer):
-	"""
-	Collect horizontal edge positions from:
-	  - smooth on-curve nodes whose handles share the same Y (curved edge)
-	  - consecutive on-curve nodes with no handle between them sharing Y (straight edge)
-	Then measure Y distance from each to its nearest neighbor.
-	"""
 	pts = _tangentNodes(layer, axis=1) + _straightSegmentNodes(layer, axis=1)
 	return _nearestNeighborDistances(pts, coord_idx=1)
 
@@ -144,7 +136,8 @@ def analyze(font, glyphs):
 	vData, hData = {}, {}
 	for glyph in glyphs:
 		layer = glyph.layers[masterID]
-		if not layer or (not layer.paths and not layer.components):
+		# Skip empty layers and component-only glyphs
+		if not layer or not layer.paths:
 			continue
 		for t in verticalStemThicknesses(layer):
 			vData.setdefault(t, []).append(glyph.name)
@@ -172,10 +165,11 @@ class StemAnalyzer:
 
 		self.w = vanilla.FloatingWindow(
 			(660, 530), "Stem Thickness Analyzer",
-			minSize=(520, 400),
+			minSize=(480, 320),
 		)
 		w = self.w
 
+		# ── fixed top controls ────────────────────────────────────────────
 		w.btnSelected = vanilla.Button(
 			(15, 12, 150, 22), "Analyze Selected",
 			callback=self.onAnalyzeSelected,
@@ -188,62 +182,72 @@ class StemAnalyzer:
 			(310, 15, -15, 17), "", sizeStyle="small",
 		)
 
-		w.vHeader = vanilla.TextBox(
-			(15, 44, 300, 17),
-			"Vertical stems  (handles same X → X distance)",
-			sizeStyle="small",
-		)
-		w.hHeader = vanilla.TextBox(
-			(335, 44, -15, 17),
-			"Horizontal stems  (handles same Y → Y distance)",
-			sizeStyle="small",
-		)
+		# ── responsive elements (positioned by _onLayout) ─────────────────
+		w.vHeader  = vanilla.TextBox((0, 0, 10, 10),
+			"Vertical stems  (handles same X → X distance)", sizeStyle="small")
+		w.hHeader  = vanilla.TextBox((0, 0, 10, 10),
+			"Horizontal stems  (handles same Y → Y distance)", sizeStyle="small")
+		w.vResults = vanilla.TextEditor((0, 0, 10, 10),
+			"(run analysis first)", readOnly=True)
+		w.hResults = vanilla.TextEditor((0, 0, 10, 10),
+			"(run analysis first)", readOnly=True)
+		w.divider  = vanilla.HorizontalLine((0, 0, 10, 1))
 
-		w.vResults = vanilla.TextEditor(
-			(15, 65, 305, -145),
-			"(run analysis first)",
-			readOnly=True,
-		)
-		w.hResults = vanilla.TextEditor(
-			(335, 65, -15, -145),
-			"(run analysis first)",
-			readOnly=True,
-		)
+		w.vFetchLabel = vanilla.TextBox((0, 0, 10, 10),
+			"Open glyphs — vertical stem =", sizeStyle="small")
+		w.vFetchValue = vanilla.EditText((0, 0, 55, 22), "", sizeStyle="small")
+		w.vFetchBtn   = vanilla.Button((0, 0, 55, 22), "Open",
+			callback=self.onOpenVertical)
 
-		w.divider = vanilla.HorizontalLine((15, -140, -15, 1))
+		w.hFetchLabel = vanilla.TextBox((0, 0, 10, 10),
+			"Open glyphs — horizontal stem =", sizeStyle="small")
+		w.hFetchValue = vanilla.EditText((0, 0, 55, 22), "", sizeStyle="small")
+		w.hFetchBtn   = vanilla.Button((0, 0, 55, 22), "Open",
+			callback=self.onOpenHorizontal)
 
-		w.vFetchLabel = vanilla.TextBox(
-			(15, -128, 178, 17),
-			"Open glyphs — vertical stem =",
-			sizeStyle="small",
-		)
-		w.vFetchValue = vanilla.EditText(
-			(200, -131, 60, 22), "", sizeStyle="small",
-		)
-		w.vFetchBtn = vanilla.Button(
-			(270, -131, 70, 22), "Open",
-			callback=self.onOpenVertical,
-		)
+		w.status = vanilla.TextBox((0, 0, 10, 10), "", sizeStyle="small")
 
-		w.hFetchLabel = vanilla.TextBox(
-			(15, -98, 178, 17),
-			"Open glyphs — horizontal stem =",
-			sizeStyle="small",
-		)
-		w.hFetchValue = vanilla.EditText(
-			(200, -101, 60, 22), "", sizeStyle="small",
-		)
-		w.hFetchBtn = vanilla.Button(
-			(270, -101, 70, 22), "Open",
-			callback=self.onOpenHorizontal,
-		)
-
-		w.status = vanilla.TextBox(
-			(15, -65, -15, 50), "", sizeStyle="small",
-		)
+		w.bind("size", self._onLayout)
+		self._onLayout(w)
 
 		w.open()
 		w.makeKey()
+
+	# ── layout ───────────────────────────────────────────────────────────────
+
+	def _onLayout(self, sender):
+		_, _, winW, winH = self.w.getPosSize()
+		col  = max(80, (winW - 2 * _MARGIN - _GAP) // 2)
+		rx   = _MARGIN + col + _GAP
+		resH = max(40, winH - _RESULTS_Y - _BOTTOM_H)
+
+		divY    = _RESULTS_Y + resH + 5
+		fetchY  = divY + 8
+		statusY = fetchY + 32
+
+		w = self.w
+		w.vHeader.setPosSize((_MARGIN, _HEADER_Y, col, 17))
+		w.hHeader.setPosSize((rx, _HEADER_Y, col, 17))
+		w.vResults.setPosSize((_MARGIN, _RESULTS_Y, col, resH))
+		w.hResults.setPosSize((rx, _RESULTS_Y, col, resH))
+		w.divider.setPosSize((_MARGIN, divY, winW - 2 * _MARGIN, 1))
+
+		lblW = 160
+		valW = 55
+		btnW = 55
+		valX = _MARGIN + lblW + 3
+
+		w.vFetchLabel.setPosSize((_MARGIN, fetchY, lblW, 17))
+		w.vFetchValue.setPosSize((valX, fetchY - 3, valW, 22))
+		w.vFetchBtn.setPosSize((valX + valW + 5, fetchY - 3, btnW, 22))
+
+		w.hFetchLabel.setPosSize((rx, fetchY, lblW, 17))
+		w.hFetchValue.setPosSize((rx + lblW + 3, fetchY - 3, valW, 22))
+		w.hFetchBtn.setPosSize((rx + lblW + 3 + valW + 5, fetchY - 3, btnW, 22))
+
+		w.status.setPosSize((_MARGIN, statusY, winW - 2 * _MARGIN, 30))
+
+	# ── helpers ───────────────────────────────────────────────────────────────
 
 	def _font(self):
 		font = Glyphs.font
@@ -282,6 +286,8 @@ class StemAnalyzer:
 		self.w.status.set(
 			"Opened %d glyph(s) with %s stem = %d." % (len(names), label, val)
 		)
+
+	# ── callbacks ─────────────────────────────────────────────────────────────
 
 	def onAnalyzeSelected(self, sender):
 		font = self._font()
