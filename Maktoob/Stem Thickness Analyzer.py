@@ -61,6 +61,34 @@ def _tangentNodes(layer, axis):
 	return pts
 
 
+def _straightSegmentNodes(layer, axis):
+	"""
+	Return list of (x, y) midpoints for every pair of consecutive on-curve
+	nodes (no handle between them) that share the same value on `axis`
+	(0=X → vertical straight edge, 1=Y → horizontal straight edge).
+	The midpoint represents the segment's position for nearest-neighbor lookup.
+	"""
+	src = _decomposed(layer)
+	pts = []
+	for path in src.paths:
+		nodes = path.nodes
+		n = len(nodes)
+		for i, node in enumerate(nodes):
+			if node.type == OFFCURVE:
+				continue
+			next_n = nodes[(i + 1) % n]
+			if next_n.type == OFFCURVE:
+				continue
+			# Both are on-curve → straight segment; check shared axis value
+			av = (node.x, node.y)[axis]
+			bv = (next_n.x, next_n.y)[axis]
+			if abs(av - bv) <= HANDLE_SNAP:
+				mid_x = (node.x + next_n.x) / 2.0
+				mid_y = (node.y + next_n.y) / 2.0
+				pts.append((mid_x, mid_y))
+	return pts
+
+
 # ── Distance measurement ──────────────────────────────────────────────────────
 
 def _nearestNeighborDistances(pts, coord_idx):
@@ -88,15 +116,25 @@ def _nearestNeighborDistances(pts, coord_idx):
 
 
 def verticalStemThicknesses(layer):
-	"""Vertical tangent nodes → X distance to nearest neighbor."""
-	pts = _tangentNodes(layer, axis=0)   # axis=0: handles share X
-	return _nearestNeighborDistances(pts, coord_idx=0)   # measure X gap
+	"""
+	Collect vertical edge positions from:
+	  - smooth on-curve nodes whose handles share the same X (curved edge)
+	  - consecutive on-curve nodes with no handle between them sharing X (straight edge)
+	Then measure X distance from each to its nearest neighbor.
+	"""
+	pts = _tangentNodes(layer, axis=0) + _straightSegmentNodes(layer, axis=0)
+	return _nearestNeighborDistances(pts, coord_idx=0)
 
 
 def horizontalStemThicknesses(layer):
-	"""Horizontal tangent nodes → Y distance to nearest neighbor."""
-	pts = _tangentNodes(layer, axis=1)   # axis=1: handles share Y
-	return _nearestNeighborDistances(pts, coord_idx=1)   # measure Y gap
+	"""
+	Collect horizontal edge positions from:
+	  - smooth on-curve nodes whose handles share the same Y (curved edge)
+	  - consecutive on-curve nodes with no handle between them sharing Y (straight edge)
+	Then measure Y distance from each to its nearest neighbor.
+	"""
+	pts = _tangentNodes(layer, axis=1) + _straightSegmentNodes(layer, axis=1)
+	return _nearestNeighborDistances(pts, coord_idx=1)
 
 
 # ── Analysis ──────────────────────────────────────────────────────────────────
