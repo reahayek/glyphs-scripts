@@ -19,18 +19,18 @@ glyphs are skipped.
 """
 
 import vanilla
+from AppKit import NSMakeRect
 from GlyphsApp import *
 
 MIN_STEM    = 5
 MAX_STEM    = 600
-HANDLE_SNAP = 1    # handles must agree within this many units
+HANDLE_SNAP = 1
 
-# Layout constants
 _MARGIN    = 15
 _GAP       = 10
 _HEADER_Y  = 44
 _RESULTS_Y = 65
-_BOTTOM_H  = 85   # space reserved below results: divider + fetch row + status
+_BOTTOM_H  = 85   # space reserved below results for fetch row + status
 
 
 # ── Node detection ────────────────────────────────────────────────────────────
@@ -45,11 +45,6 @@ def _decomposed(layer):
 
 
 def _tangentNodes(layer, axis):
-	"""
-	Smooth on-curve nodes whose two neighboring handles share the same
-	value on `axis` (0=X → vertical tangent, 1=Y → horizontal tangent).
-	Returns list of (x, y).
-	"""
 	src = _decomposed(layer)
 	pts = []
 	for path in src.paths:
@@ -70,11 +65,6 @@ def _tangentNodes(layer, axis):
 
 
 def _straightSegmentNodes(layer, axis):
-	"""
-	Consecutive on-curve nodes with no handle between them that share
-	the same value on `axis` (straight vertical or horizontal edge).
-	Returns the segment midpoint as (x, y).
-	"""
 	src = _decomposed(layer)
 	pts = []
 	for path in src.paths:
@@ -96,11 +86,6 @@ def _straightSegmentNodes(layer, axis):
 # ── Distance measurement ──────────────────────────────────────────────────────
 
 def _nearestNeighborDistances(pts, coord_idx):
-	"""
-	For each point, find its nearest other point (Euclidean) and record the
-	absolute difference along coord_idx (0=X, 1=Y).
-	Returns a set of integer stem thicknesses within [MIN_STEM, MAX_STEM].
-	"""
 	stems = set()
 	for i, a in enumerate(pts):
 		min_dist = float('inf')
@@ -136,7 +121,6 @@ def analyze(font, glyphs):
 	vData, hData = {}, {}
 	for glyph in glyphs:
 		layer = glyph.layers[masterID]
-		# Skip empty layers and component-only glyphs
 		if not layer or not layer.paths:
 			continue
 		for t in verticalStemThicknesses(layer):
@@ -169,7 +153,7 @@ class StemAnalyzer:
 		)
 		w = self.w
 
-		# ── fixed top controls ────────────────────────────────────────────
+		# Fixed top controls (vanilla handles these fine)
 		w.btnSelected = vanilla.Button(
 			(15, 12, 150, 22), "Analyze Selected",
 			callback=self.onAnalyzeSelected,
@@ -182,7 +166,7 @@ class StemAnalyzer:
 			(310, 15, -15, 17), "", sizeStyle="small",
 		)
 
-		# ── responsive elements (positioned by _onLayout) ─────────────────
+		# Responsive elements — given placeholder rects, positioned by _layout()
 		w.vHeader  = vanilla.TextBox((0, 0, 10, 10),
 			"Vertical stems  (handles same X → X distance)", sizeStyle="small")
 		w.hHeader  = vanilla.TextBox((0, 0, 10, 10),
@@ -207,45 +191,58 @@ class StemAnalyzer:
 
 		w.status = vanilla.TextBox((0, 0, 10, 10), "", sizeStyle="small")
 
-		w.bind("size", self._onLayout)
-		self._onLayout(w)
+		# Disable autoresizing on all responsive views so our manual
+		# setFrame_ calls are not overridden by AppKit on window resize.
+		for attr in ("vHeader", "hHeader", "vResults", "hResults", "divider",
+		             "vFetchLabel", "vFetchValue", "vFetchBtn",
+		             "hFetchLabel", "hFetchValue", "hFetchBtn", "status"):
+			getattr(w, attr)._nsObject.setAutoresizingMask_(0)
+
+		w.bind("resize", self._layout)
+		self._layout(None)
 
 		w.open()
 		w.makeKey()
 
 	# ── layout ───────────────────────────────────────────────────────────────
 
-	def _onLayout(self, sender):
-		_, _, winW, winH = self.w.getPosSize()
-		col  = max(80, (winW - 2 * _MARGIN - _GAP) // 2)
-		rx   = _MARGIN + col + _GAP
-		resH = max(40, winH - _RESULTS_Y - _BOTTOM_H)
+	def _layout(self, sender):
+		cv   = self.w.getNSWindow().contentView()
+		winW = cv.frame().size.width
+		winH = cv.frame().size.height
 
-		divY    = _RESULTS_Y + resH + 5
-		fetchY  = divY + 8
-		statusY = fetchY + 32
+		col  = max(80, int((winW - 2 * _MARGIN - _GAP) / 2))
+		rx   = _MARGIN + col + _GAP
+		resH = max(40, int(winH - _RESULTS_Y - _BOTTOM_H))
+
+		divY_top    = _RESULTS_Y + resH + 5
+		fetchY_top  = divY_top + 9
+		statusY_top = fetchY_top + 30
+
+		def r(x, y_top, w, h):
+			"""Convert vanilla top-origin rect to AppKit bottom-origin NSRect."""
+			return NSMakeRect(x, winH - y_top - h, w, h)
 
 		w = self.w
-		w.vHeader.setPosSize((_MARGIN, _HEADER_Y, col, 17))
-		w.hHeader.setPosSize((rx, _HEADER_Y, col, 17))
-		w.vResults.setPosSize((_MARGIN, _RESULTS_Y, col, resH))
-		w.hResults.setPosSize((rx, _RESULTS_Y, col, resH))
-		w.divider.setPosSize((_MARGIN, divY, winW - 2 * _MARGIN, 1))
+		w.vHeader._nsObject.setFrame_(r(_MARGIN, _HEADER_Y, col, 17))
+		w.hHeader._nsObject.setFrame_(r(rx, _HEADER_Y, col, 17))
+		w.vResults._nsObject.setFrame_(r(_MARGIN, _RESULTS_Y, col, resH))
+		w.hResults._nsObject.setFrame_(r(rx, _RESULTS_Y, col, resH))
+		w.divider._nsObject.setFrame_(r(_MARGIN, divY_top, winW - 2 * _MARGIN, 1))
 
-		lblW = 160
-		valW = 55
-		btnW = 55
-		valX = _MARGIN + lblW + 3
+		lbl, val, btn, gap3 = 160, 55, 55, 3
 
-		w.vFetchLabel.setPosSize((_MARGIN, fetchY, lblW, 17))
-		w.vFetchValue.setPosSize((valX, fetchY - 3, valW, 22))
-		w.vFetchBtn.setPosSize((valX + valW + 5, fetchY - 3, btnW, 22))
+		w.vFetchLabel._nsObject.setFrame_(r(_MARGIN, fetchY_top, lbl, 17))
+		w.vFetchValue._nsObject.setFrame_(r(_MARGIN + lbl + gap3, fetchY_top - 3, val, 22))
+		w.vFetchBtn._nsObject.setFrame_(r(_MARGIN + lbl + gap3 + val + 5, fetchY_top - 3, btn, 22))
 
-		w.hFetchLabel.setPosSize((rx, fetchY, lblW, 17))
-		w.hFetchValue.setPosSize((rx + lblW + 3, fetchY - 3, valW, 22))
-		w.hFetchBtn.setPosSize((rx + lblW + 3 + valW + 5, fetchY - 3, btnW, 22))
+		w.hFetchLabel._nsObject.setFrame_(r(rx, fetchY_top, lbl, 17))
+		w.hFetchValue._nsObject.setFrame_(r(rx + lbl + gap3, fetchY_top - 3, val, 22))
+		w.hFetchBtn._nsObject.setFrame_(r(rx + lbl + gap3 + val + 5, fetchY_top - 3, btn, 22))
 
-		w.status.setPosSize((_MARGIN, statusY, winW - 2 * _MARGIN, 30))
+		w.status._nsObject.setFrame_(r(_MARGIN, statusY_top, winW - 2 * _MARGIN, 30))
+
+		cv.setNeedsDisplay_(True)
 
 	# ── helpers ───────────────────────────────────────────────────────────────
 
