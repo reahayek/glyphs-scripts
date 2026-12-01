@@ -117,7 +117,7 @@ class RefreshLinkedMetrics(object):
 		return glyphs, layers
 
 	def Main(self, sender):
-		Glyphs.clearOutput()
+		Glyphs.clearLog()
 		font = Glyphs.font
 		if font is None:
 			Message("No font open", "Please open a font first.", OKButton="OK")
