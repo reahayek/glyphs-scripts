@@ -135,7 +135,6 @@ class RefreshLinkedMetrics(object):
 		updated = {}  # glyph name -> set of layer names
 		stillRed = []
 		font.disableUpdateInterface()
-		font.disableOperationUndo()
 		try:
 			# Several passes so chains (n -> m -> m.sc) settle.
 			for passNo in range(1, MAX_PASSES + 1):
@@ -144,8 +143,13 @@ class RefreshLinkedMetrics(object):
 					break
 				print("Pass %i: %i layers out of sync" % (passNo, len(red)))
 				for layer in red:
+					glyph = layer.parent
 					before = (layer.LSB, layer.RSB, layer.width)
-					layer.syncMetrics()
+					glyph.beginUndo()
+					try:
+						layer.syncMetrics()
+					finally:
+						glyph.endUndo()
 					if (layer.LSB, layer.RSB, layer.width) != before:
 						updated.setdefault(layer.parent.name, set()).add(layer.name)
 			stillRed = [l for l in layers if isOutOfSync(l)]
@@ -153,7 +157,6 @@ class RefreshLinkedMetrics(object):
 			Glyphs.showMacroWindow()
 			print("\n❌ Error:\n%s" % traceback.format_exc())
 		finally:
-			font.enableOperationUndo()
 			font.enableUpdateInterface()
 
 		print()
