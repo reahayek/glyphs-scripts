@@ -5,6 +5,8 @@ Sets side bearing metrics keys for .medi, .fina, and .init glyphs:
   .medi — LSB and RSB both linked to behDotless-ar.medi
   .fina — RSB only linked to behDotless-ar.medi
   .init — LSB only linked to behDotless-ar.medi
+The position can be followed by more suffixes (e.g. ligatures named
+"beh_noon-ar.fina.rlig" or variants like ".fina.short").
 The reference glyph (behDotless-ar.medi) is always skipped.
 Works on selected glyphs, or all glyphs if nothing is selected.
 Applies across all masters and syncs spacing immediately.
@@ -62,9 +64,13 @@ else:
 				if name == REFERENCE:
 					continue
 
-				isMedi = name.endswith(".medi")
-				isFina = name.endswith(".fina")
-				isInit = name.endswith(".init")
+				# Look for the position anywhere in the suffixes, not just at
+				# the end, so ligatures like "beh_noon-ar.fina.rlig" and
+				# variants like "alef-ar.fina.short" are included too.
+				suffixes = name.split(".")[1:]
+				isMedi = "medi" in suffixes
+				isFina = "fina" in suffixes
+				isInit = "init" in suffixes
 
 				if not isMedi and not isFina and not isInit:
 					continue
