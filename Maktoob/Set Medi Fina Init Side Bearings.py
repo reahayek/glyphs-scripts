@@ -5,6 +5,7 @@ Sets side bearing metrics keys for .medi, .fina, and .init glyphs:
   .medi — LSB and RSB both linked to behDotless-ar.medi
   .fina — RSB only linked to behDotless-ar.medi
   .init — LSB only linked to behDotless-ar.medi
+Applies to any glyph whose name contains "-ar" and .medi, .fina or .init.
 The position can be followed by more suffixes (e.g. ligatures named
 "beh_noon-ar.fina.rlig" or variants like ".fina.short").
 The reference glyph (behDotless-ar.medi) is always skipped.
@@ -67,6 +68,9 @@ else:
 				# Look for the position anywhere in the suffixes, not just at
 				# the end, so ligatures like "beh_noon-ar.fina.rlig" and
 				# variants like "alef-ar.fina.short" are included too.
+				# Only Arabic glyphs (name contains "-ar").
+				if "-ar" not in name:
+					continue
 				suffixes = name.split(".")[1:]
 				isMedi = "medi" in suffixes
 				isFina = "fina" in suffixes
