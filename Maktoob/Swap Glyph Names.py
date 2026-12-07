@@ -11,8 +11,8 @@ Swaps two glyphs, e.g. makes your drawn alternate 'a.001' the new default 'a'
 
 What happens: the two glyphs trade names and Unicode values. Everything inside
 each glyph (all masters, brace/bracket layers, anchors, widths, kerning) stays
-with its drawing. Components elsewhere in the font refer to glyphs by name, so
-e.g. 'aacute' will now use the new 'a'.
+with its drawing. Ligatures and composites that use either glyph as a component
+are re-pointed, so they keep showing exactly the same drawing as before.
 Running the script again on the same pair swaps them back.
 """
 
@@ -41,6 +41,17 @@ def swapGlyphs(font, glyphA, glyphB):
 	unicodesA = list(glyphA.unicodes) if glyphA.unicodes else []
 	unicodesB = list(glyphB.unicodes) if glyphB.unicodes else []
 
+	# Find every component in the font (ligatures, composites) that uses
+	# either glyph, so it can keep showing the same drawing after the swap.
+	compsA, compsB = [], []
+	for g in font.glyphs:
+		for layer in g.layers:
+			for comp in layer.components:
+				if comp.componentName == nameA:
+					compsA.append(comp)
+				elif comp.componentName == nameB:
+					compsB.append(comp)
+
 	font.disableUpdateInterface()
 	try:
 		# clear unicodes first so the two glyphs never share a code point
@@ -54,6 +65,12 @@ def swapGlyphs(font, glyphA, glyphB):
 		# Glyphs may auto-assign unicodes on rename; set them explicitly
 		glyphB.unicodes = unicodesA if unicodesA else None
 		glyphA.unicodes = unicodesB if unicodesB else None
+
+		# re-point components so they still use the same drawing as before
+		for comp in compsA:
+			comp.componentName = nameB
+		for comp in compsB:
+			comp.componentName = nameA
 	finally:
 		font.enableUpdateInterface()
 
@@ -61,6 +78,8 @@ def swapGlyphs(font, glyphA, glyphB):
 	print("%s  <->  %s" % (nameA, nameB))
 	print("  '%s' is now the drawing that was '%s' (unicode: %s)" % (nameA, nameB, ", ".join(unicodesA) or "none"))
 	print("  '%s' is now the drawing that was '%s' (unicode: %s)" % (nameB, nameA, ", ".join(unicodesB) or "none"))
+	if compsA or compsB:
+		print("  Components updated so other glyphs keep their drawing: %d (were '%s'), %d (were '%s')" % (len(compsA), nameA, len(compsB), nameB))
 	if not ok:
 		print("  WARNING: names did not end up as expected, please check both glyphs.")
 	Glyphs.redraw()
